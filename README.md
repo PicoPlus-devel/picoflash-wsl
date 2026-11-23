@@ -1,15 +1,25 @@
 # picoflash-wsl
 
-`picoflash.sh` programs a firmware image into an RP2040 or RP2350 board through a
-Raspberry Pi Debug Probe, from Windows Subsystem for Linux (WSL). It runs OpenOCD,
-verifies the result and starts the new image. One command does all of it:
+Two scripts for RP2040 and RP2350 boards connected to a Raspberry Pi Debug Probe,
+for use from Windows Subsystem for Linux (WSL):
+
+- `picoflash.sh` programs a firmware image into the board. It runs OpenOCD,
+  verifies the result and starts the new image.
+- `picobootlog.sh` captures the serial output of the board, as delivered by the
+  UART of the probe. It shows the output in the terminal and appends it to a log
+  file.
+
+Both attach the probe to WSL when it is not attached yet. To program a board and
+record what the new image prints, start the capture in one terminal and program
+the board from another:
 
 ```sh
-picoflash.sh build/app.elf
+picobootlog.sh                  # first terminal
+picoflash.sh build/app.elf      # second terminal
 ```
 
-The script accepts `.elf`, `.bin` and Intel `.hex` images. It works on the RP2040
-and on the RP2350, whether the RP2350 runs its Arm or its RISC-V cores.
+`picoflash.sh` accepts `.elf`, `.bin` and Intel `.hex` images. It works on the
+RP2040 and on the RP2350, whether the RP2350 runs its Arm or its RISC-V cores.
 
 ## Contents
 
@@ -19,6 +29,7 @@ and on the RP2350, whether the RP2350 runs its Arm or its RISC-V cores.
 - [Setup](#setup)
 - [Usage](#usage)
 - [Examples](#examples)
+- [Capturing the serial output](#capturing-the-serial-output)
 - [Notes](#notes)
 - [Troubleshooting](#troubleshooting)
 
@@ -52,7 +63,7 @@ repeat and easy to get wrong. `picoflash.sh` takes care of them:
 
 ## How it works
 
-Before it connects to the board, the script:
+Before it connects to the board, `picoflash.sh`:
 
 1. Checks the command line and the image. A `.uf2` file is refused, with a hint
    to use the `.elf` or `.bin` from the same build instead.
@@ -94,9 +105,12 @@ afterwards anyway.
   - With a Pico running debugprobe, connect GP2 to SWCLK, GP3 to SWDIO and GND
     to GND.
 - The target needs its own power supply. The probe does not power it.
-- Optional: a connection from the probe's UART (`U` port, or GP4/GP5 on a Pico
-  running debugprobe) to the target's serial console, to read its output (see
-  [Watch the serial output from the start](#watch-the-serial-output-from-the-start)).
+- Optional: a connection from the probe's UART (`U` port, or GP4 (TX) and GP5
+  (RX) on a Pico running debugprobe) to the target's serial console, to read its
+  output with `picobootlog.sh` (see
+  [Capturing the serial output](#capturing-the-serial-output)). Connect the
+  probe's RX to the target's TX and the probe's TX to the target's RX. A Pico SDK
+  program with default settings uses GP0 as TX and GP1 as RX.
 
 ### Software
 
@@ -106,7 +120,8 @@ afterwards anyway.
 | [usbipd-win](https://github.com/dorssel/usbipd-win) 4.0 or later | Windows | Shares the probe with WSL. `usbipd.exe` must be callable from WSL. |
 | OpenOCD with RP2350 support | WSL | The [Raspberry Pi fork](https://github.com/raspberrypi/openocd), or upstream OpenOCD recent enough to provide `target/rp2350.cfg`. |
 | Bash 4 or later, awk, grep, coreutils | WSL | Installed by default on common distributions. |
-| usbutils (`lsusb`) | WSL | Optional. Without it, the probe check and the automatic attach are skipped. |
+| usbutils (`lsusb`) | WSL | Optional. Without it, `picoflash.sh` skips the probe check and the automatic attach. |
+| psmisc (`fuser`) | WSL | Optional. Lets `picobootlog.sh` detect that another program already has the serial port open. |
 | picotool 2.0 or later | WSL | Optional. Used only in the [backup example](#back-up-a-board-before-overwriting-it). |
 
 ## Setup
@@ -140,8 +155,8 @@ plugged into a different USB port.
 usbipd bind --busid 2-4
 ```
 
-Attaching the shared probe to WSL does not need administrator rights. The script
-does it itself. Check that WSL can run `usbipd.exe`:
+Attaching the shared probe to WSL does not need administrator rights. Both
+scripts do it themselves. Check that WSL can run `usbipd.exe`:
 
 ```sh
 command -v usbipd.exe
@@ -189,10 +204,10 @@ export OPENOCD_SCRIPTS="$HOME/.pico-sdk/openocd/0.12.0+dev/scripts"
 Replace `0.12.0+dev` with the version directory on your system, and add the two
 `export` lines to `~/.bashrc` to keep them.
 
-### Step 3: Install usbutils
+### Step 3: Install usbutils and psmisc
 
 ```sh
-sudo apt install usbutils
+sudo apt install usbutils psmisc
 ```
 
 ### Step 4: Give your user access to the probe
@@ -208,8 +223,17 @@ sudo udevadm trigger
 sudo usermod -aG plugdev "$USER"
 ```
 
-The file is also in the `contrib/` directory of the OpenOCD source tree. The new
-group membership takes effect in a new login. Close all WSL windows, or run
+The file is also in the `contrib/` directory of the OpenOCD source tree.
+
+`picobootlog.sh` reads the serial port of the probe, `/dev/ttyACM0`, which
+belongs to the `dialout` group. Check with `id -nG` that your user is a member,
+and add it if not:
+
+```sh
+sudo usermod -aG dialout "$USER"
+```
+
+New group memberships take effect in a new login. Close all WSL windows, or run
 `wsl --terminate <distribution>` from Windows.
 
 udev rules only work in WSL when systemd is enabled. That is the default for
@@ -221,22 +245,23 @@ current Ubuntu images. Otherwise, add the following to `/etc/wsl.conf` and run
 systemd=true
 ```
 
-### Step 5: Install the script
+### Step 5: Install the scripts
 
 ```sh
 git clone https://github.com/PicoPlus-devel/picoflash-wsl.git
 mkdir -p ~/.local/bin
-install -m 755 picoflash-wsl/picoflash.sh ~/.local/bin/
+install -m 755 picoflash-wsl/picoflash.sh picoflash-wsl/picobootlog.sh ~/.local/bin/
 ```
 
 On Ubuntu, `~/.local/bin` is added to `PATH` at login once the directory exists.
-On other distributions, add it to `PATH`, or install the script in
+On other distributions, add it to `PATH`, or install the scripts in
 `/usr/local/bin` instead.
 
 ### Step 6: Check the setup
 
 ```sh
 picoflash.sh -h
+picobootlog.sh -h
 ```
 
 Then connect a target and program a known image, such as `blink.elf` from
@@ -244,6 +269,14 @@ Then connect a target and program a known image, such as `blink.elf` from
 
 ```sh
 picoflash.sh pico-examples/build/blink/blink.elf
+```
+
+If the target's UART is connected to the probe, check the serial connection with
+`hello_serial.elf`, which prints `Hello, world!` once a second:
+
+```sh
+picobootlog.sh                                                          # first terminal
+picoflash.sh pico-examples/build/hello_world/serial/hello_serial.elf   # second terminal
 ```
 
 ## Usage
@@ -409,27 +442,10 @@ fi
 
 ### Watch the serial output from the start
 
-The Debug Probe also has a UART bridge. In WSL it appears as `/dev/ttyACM0` while
-the probe is attached. Boot messages are printed right after the reset that starts
-the new image, so they are missed if the port is opened afterwards. Open it before
-programming:
-
-```sh
-stty -F /dev/ttyACM0 115200 cs8 -parenb -cstopb cread clocal raw -echo
-timeout 120 cat /dev/ttyACM0 &
-picoflash.sh build/app.elf
-wait
-```
-
-The timeout starts when `cat` starts, not when the board boots. It must cover the
-programming time (about 45 seconds for a 2 MB image) plus the time you want to
-watch the output. `wait` returns when the timeout expires.
-
-`cs8` is set explicitly because `raw` does not change the number of data bits. A
-port left at a different setting gives unreadable output. If other serial devices
-are attached, the port may have a different number. `ls /dev/serial/by-id/` shows
-which one belongs to the probe. For an interactive terminal, run
-`minicom -D /dev/ttyACM0 -b 115200` in a second window instead.
+Boot messages are printed right after the reset that starts the new image, so
+they are missed if the serial port is opened afterwards. Start `picobootlog.sh`
+before programming, as described in
+[Capturing the serial output](#capturing-the-serial-output).
 
 ### Back up a board before overwriting it
 
@@ -452,6 +468,135 @@ To see what the backup contains, and to restore it later:
 picotool info -a backup.bin -t bin
 picoflash.sh backup.bin
 ```
+
+## Capturing the serial output
+
+`picobootlog.sh` records the serial output of the target board. The Debug Probe
+has a UART bridge, which appears in WSL as `/dev/ttyACM0` while the probe is
+attached. The script reads that port, shows what it receives in the terminal and
+appends it to a log file, `~/picoboot.log` by default. The target's UART must be
+connected to the probe (see [Hardware](#hardware)).
+
+Boot messages are sent only once, while the board starts. Start the capture
+before programming or resetting the board, or they are missed.
+
+### What picobootlog.sh does
+
+1. If the serial device does not exist, it attaches the probe to WSL in the same
+   way as `picoflash.sh`, and waits up to 10 seconds for the device to appear.
+2. It stops with an error if another program, such as minicom, already has the
+   port open. Two programs that read the same port each receive only part of the
+   data. This check needs `fuser` and is skipped without it.
+3. It sets the port to 8 data bits, no parity and 1 stop bit, in raw mode. The
+   data bits are set explicitly because raw mode does not change them, and a port
+   left at 5 data bits by another program delivers only meaningless bytes below
+   0x20.
+4. It appends a header line with the date, the time, the device and the baud
+   rate to the log file, so that the runs in it can be told apart.
+5. It copies everything it receives to the terminal and to the end of the log
+   file, until Ctrl-C is pressed or the time given with `-t` has passed. Carriage
+   returns are removed, so that the log has plain line endings. NUL bytes, which a
+   board reset can put on the line, are removed as well: a single one makes `grep`
+   treat the whole log file as binary.
+
+The log file is only ever appended to. Delete it to start a new one.
+
+### Options of picobootlog.sh
+
+```text
+picobootlog.sh [options]
+```
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `-o <file>` | Log file to append to. The file and its directory are created when they do not exist. | `~/picoboot.log` |
+| `-t <seconds>` | Stop after this many seconds instead of at Ctrl-C. | Until Ctrl-C |
+| `-d <device>` | Serial device. | `/dev/ttyACM0` |
+| `-b <baud>` | Baud rate. | 115200 |
+| `-n` | Do not attach the probe to WSL automatically. | Attach |
+| `-h`, `--help` | Print the built-in help and exit. | |
+
+| Exit status | Meaning |
+|-------------|---------|
+| 0 | The capture ended with Ctrl-C or after the time given with `-t`. |
+| 1 | The serial device could not be found, opened or configured, or it closed during the capture. |
+| 2 | Invalid command line. |
+
+### Record the boot messages of a new image
+
+Start the capture in one terminal:
+
+```sh
+picobootlog.sh
+```
+
+Program the board from a second terminal:
+
+```sh
+picoflash.sh build/app.elf
+```
+
+The first terminal shows the output of the new image. Press Ctrl-C there when
+the output of interest has been received:
+
+```text
+===== 2026-11-23 11:06:42 CET  /dev/ttyACM0  115200 baud =====
+Capturing until Ctrl-C, appending to /home/user/picoboot.log
+<output of the board>
+^C
+Capture ended after 63 s; the log is in /home/user/picoboot.log
+```
+
+The header line goes to the terminal and to the log file. The other messages of
+the script go to the terminal only.
+
+### Capture and program in one terminal
+
+With `-t`, the capture stops by itself and can run in the background:
+
+```sh
+picobootlog.sh -t 120 &
+picoflash.sh build/app.elf
+wait
+```
+
+The time starts when the capture starts, not when the board boots. It must cover
+the programming time (about 45 seconds for a 2 MB image) plus the time you want
+to watch the output. `wait` returns when the time has passed.
+
+This assumes that the probe is already attached to WSL. Otherwise both scripts
+try to attach it at the same time, and one of them can fail.
+
+### Keep a separate log per board
+
+```sh
+picobootlog.sh -o ~/logs/hw2.log
+```
+
+### Read the log
+
+List the runs in the log file with their line numbers, or show only the last
+run:
+
+```sh
+grep -n '^===== ' ~/picoboot.log
+tac ~/picoboot.log | sed '/^===== /q' | tac
+```
+
+### Use another serial device or baud rate
+
+If other USB serial devices are attached to WSL, `/dev/ttyACM0` may belong to one
+of them, and the probe's port has another number. `ls -l /dev/serial/by-id/`
+shows which port belongs to the probe. Pass it with `-d`, and a baud rate other
+than 115200 with `-b`:
+
+```sh
+picobootlog.sh -d /dev/ttyACM1 -b 921600
+```
+
+`picobootlog.sh` only reads. For an interactive terminal, in which input can also
+be sent to the board, use `minicom -D /dev/ttyACM0 -b 115200` instead. Only one of
+the two can have the port open at a time.
 
 ## Notes
 
@@ -481,11 +626,13 @@ picoflash.sh backup.bin
 - **What is erased.** Only the flash sectors covered by the image are erased and
   written. The rest of the flash, such as saved settings beyond the end of the
   image, is kept.
-- **Native Linux.** The script also runs unchanged on a Linux system with the
+- **Native Linux.** Both scripts also run unchanged on a Linux system with the
   probe connected directly. The probe is then already visible, so the attach step
   never runs.
 
 ## Troubleshooting
+
+### picoflash.sh
 
 | Message | Cause and remedy |
 |---------|------------------|
@@ -499,3 +646,17 @@ picoflash.sh backup.bin
 | OpenOCD reports a permission or access error | Your user cannot open the probe's USB device. Install the udev rules and join the `plugdev` group ([Step 4](#step-4-give-your-user-access-to-the-probe)). |
 | `unable to find a matching CMSIS-DAP device` when running OpenOCD by hand | The probe is not attached to WSL. Run `usbipd.exe attach --wsl --busid <busid>`, or let `picoflash.sh` attach it. |
 | Programming fails now and then, or reports transfer errors | Use shorter wires or a lower SWD clock (`-s 1000`). Run with `-v` for details. |
+
+### picobootlog.sh
+
+| Message | Cause and remedy |
+|---------|------------------|
+| `/dev/ttyACM0 does not exist, and no Debug Probe (2e8a:000c) is connected to the Windows host` | usbipd-win does not list the probe. Check the USB cable and run `usbipd list` on Windows. |
+| `usbipd attach failed; share the probe once from an elevated Windows prompt with: usbipd bind --busid <busid>` | The probe has not been shared yet, or was moved to another USB port. Run the `usbipd bind` command shown, as administrator. |
+| `/dev/ttyACM0 does not exist; attach the probe from Windows with: usbipd attach --wsl --busid <busid>` | The probe is not attached, and the script did not attach it because `-n` was given or `usbipd.exe` is not on `PATH`. |
+| `the probe was attached, but /dev/ttyACM0 did not appear` | WSL did not create the device within 10 seconds, or the probe's port has another name. Check `ls -l /dev/serial/by-id/` and `dmesg`, and pass the right device with `-d`. |
+| `no read access to /dev/ttyACM0; add the user to its group (dialout)` | Add your user to the group named and log in again ([Step 4](#step-4-give-your-user-access-to-the-probe)). |
+| `/dev/ttyACM0 is already open in process <pid>; close that program first` | Another program, such as minicom or an earlier capture still running in the background, reads the port. Close it, or end it with `kill <pid>`. |
+| `/dev/ttyACM0 closed during the capture (exit status <n>); the log so far is in <file>` | The probe was unplugged or detached from WSL during the capture. |
+| Nothing is shown after the header line | Check that the probe's RX is connected to the target's TX, and that the board was started or reset after the capture began. |
+| The output is unreadable | The board uses a different baud rate. Pass it with `-b`. |
