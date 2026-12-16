@@ -6,12 +6,13 @@ for use from Windows Subsystem for Linux (WSL):
 - `picoflash.sh` programs a firmware image into the board. It runs OpenOCD,
   verifies the result and starts the new image.
 - `picobootlog.sh` captures the serial output of the board, as delivered by the
-  UART of the probe. It shows the output in the terminal and appends it to a log
-  file.
+  UART of the probe or by the board's own USB serial port. It shows the output in
+  the terminal and appends it to a log file.
 
-Both attach the probe to WSL when it is not attached yet. To program a board and
-record what the new image prints, start the capture in one terminal and program
-the board from another:
+Both attach the probe to WSL when it is not attached yet. `picobootlog.sh` does
+the same for the board's USB serial port, also each time the port returns after
+a reset. To program a board and record what the new image prints, start the
+capture in one terminal and program the board from another:
 
 ```sh
 picobootlog.sh                  # first terminal
@@ -112,6 +113,9 @@ afterwards anyway.
   [Capturing the serial output](#capturing-the-serial-output)). Connect the
   probe's RX to the target's TX and the probe's TX to the target's RX. A Pico SDK
   program with default settings uses GP0 as TX and GP1 as RX.
+- Optional: a USB cable from the target's USB port to the Windows host, to read
+  the output of a program that writes to the board's own USB serial port
+  (`pico_enable_stdio_usb`) with `picobootlog.sh`.
 
 ### Software
 
@@ -156,7 +160,28 @@ plugged into a different USB port.
 usbipd bind --busid 2-4
 ```
 
-Attaching the shared probe to WSL does not need administrator rights. Both
+To read the board's own USB serial port with `picobootlog.sh`, share that port as
+well. It is listed while the board runs a program that provides one, with USB id
+`2e8a:0009` on an RP2350, `2e8a:000a` on an RP2040, or `cafe:4002` for the console
+of a Frens emulator:
+
+```text
+BUSID  VID:PID    DEVICE                                                STATE
+2-5    2e8a:0009  USB Serial Device (COM27), Reset                      Not shared
+```
+
+```powershell
+usbipd bind --busid 2-5
+```
+
+The board reports its own serial number, so the setting is stored for that board
+and USB id, and applies on any USB port. Share each board once for each USB id it
+uses. A board in BOOTSEL mode has another USB id (`2e8a:0003` or `2e8a:000f`) and
+is not affected. If `picobootlog.sh` finds the board's port not shared, it prints
+the `usbipd bind` command for it and waits; the capture starts once the port has
+been shared.
+
+Attaching a shared device to WSL does not need administrator rights. The
 scripts do it themselves. Check that WSL can run `usbipd.exe`:
 
 ```sh
@@ -166,7 +191,7 @@ command -v usbipd.exe
 
 If nothing is printed, Windows `PATH` entries are not passed to WSL
 (`appendWindowsPath = false` under `[interop]` in `/etc/wsl.conf`). Either add the
-usbipd-win directory to `PATH`, or attach the probe by hand and use the `-n`
+usbipd-win directory to `PATH`, or attach the devices by hand and use the `-n`
 option.
 
 ### Step 2: Install OpenOCD
@@ -226,8 +251,8 @@ sudo usermod -aG plugdev "$USER"
 
 The file is also in the `contrib/` directory of the OpenOCD source tree.
 
-`picobootlog.sh` reads the serial port of the probe, `/dev/ttyACM0`, which
-belongs to the `dialout` group. Check with `id -nG` that your user is a member,
+`picobootlog.sh` reads a serial port, such as `/dev/ttyACM0`, which belongs to
+the `dialout` group. Check with `id -nG` that your user is a member,
 and add it if not:
 
 ```sh
@@ -472,33 +497,71 @@ picoflash.sh backup.bin
 
 ## Capturing the serial output
 
-`picobootlog.sh` records the serial output of the target board. The Debug Probe
-has a UART bridge, which appears in WSL as `/dev/ttyACM0` while the probe is
-attached. The script reads that port, shows what it receives in the terminal and
-appends it to a log file, `~/picoboot.log` by default. The target's UART must be
-connected to the probe (see [Hardware](#hardware)).
+`picobootlog.sh` records the serial output of the target board. It reads one of
+two ports:
+
+| Port | Device | Requirement |
+|------|--------|-------------|
+| Probe UART | The UART bridge of the Debug Probe, USB id `2e8a:000c`. | The target's UART is connected to the probe (see [Hardware](#hardware)). |
+| Board USB | The board's own USB serial port, USB id `2e8a:0009` on an RP2350 and `2e8a:000a` on an RP2040. The console of a Frens emulator built with `FRENS_USB_CDC_STDIO` has USB id `cafe:4002`. | The program on the board is built with `pico_enable_stdio_usb()` or `FRENS_USB_CDC_STDIO`, and the board's USB port is connected to the Windows host. |
+
+Both appear in WSL as a `/dev/ttyACM<n>` device while they are attached. The
+script finds the device by its USB id, shows what it receives in the terminal and
+appends it to a log file, `~/picoboot.log` by default.
 
 Boot messages are sent only once, while the board starts. Start the capture
 before programming or resetting the board, or they are missed.
 
+### Choosing the port
+
+`-p` selects the probe's UART and `-u` the board's USB serial port. Without
+either option, the script uses:
+
+1. The board's USB serial port, if the board provides one, in WSL or on the
+   Windows host.
+2. Otherwise, the probe's UART.
+
+A board that provides a USB serial port runs a program that writes its output
+there, whereas a connected probe does not show whether the target's UART is
+wired to it. Hence the order. Use `-p` to read the probe's UART while the board
+also provides a USB serial port, for example when the program writes to both and
+the boot messages are needed (see
+[Read the board's USB serial port](#read-the-boards-usb-serial-port)).
+
+If the board's port is listed on Windows but not shared, the script prints the
+`usbipd bind` command that shares it, and waits until that has been done.
+
+The board's USB serial port only exists while a program that provides it runs.
+Before the board is programmed, it may run another program. Use `-u` in that
+case: the script then waits for the port to appear.
+
 ### What picobootlog.sh does
 
-1. If the serial device does not exist, it attaches the probe to WSL in the same
-   way as `picoflash.sh`, and waits up to 10 seconds for the device to appear.
-2. It stops with an error if another program, such as minicom, already has the
+1. It chooses the port, as described above.
+2. If the port is not in WSL, it attaches the device with `usbipd.exe attach`, in
+   the same way as `picoflash.sh`. It waits up to 10 seconds for the probe's
+   port to appear. For the board's port it waits until the port appears, Ctrl-C
+   is pressed or the time given with `-t` has passed.
+3. It stops with an error if another program, such as minicom, already has the
    port open. Two programs that read the same port each receive only part of the
    data. This check needs `fuser` and is skipped without it.
-3. It sets the port to 8 data bits, no parity and 1 stop bit, in raw mode. The
-   data bits are set explicitly because raw mode does not change them, and a port
-   left at 5 data bits by another program delivers only meaningless bytes below
-   0x20.
 4. It appends a header line with the date, the time, the device and the baud
-   rate to the log file, so that the runs in it can be told apart.
-5. It copies everything it receives to the terminal and to the end of the log
+   rate (`board USB` for the board's port) to the log file, so that the runs in
+   it can be told apart.
+5. It sets the port to 8 data bits, no parity and 1 stop bit, in raw mode, and
+   opens it immediately afterwards. The data bits are set explicitly because raw
+   mode does not change them, and a port left at 5 data bits by another program
+   delivers only meaningless bytes below 0x20.
+6. It copies everything it receives to the terminal and to the end of the log
    file, until Ctrl-C is pressed or the time given with `-t` has passed. Carriage
    returns are removed, so that the log has plain line endings. NUL bytes, which a
    board reset can put on the line, are removed as well: a single one makes `grep`
    treat the whole log file as binary.
+7. When the board's USB serial port disappears, because the board is reset or
+   programmed, it writes a line that marks the interruption, waits for the port
+   to return, attaches it to WSL again and continues. Another line marks the
+   moment the port is open again. When the probe's port disappears, the capture
+   ends with an error.
 
 The log file is only ever appended to. Delete it to start a new one.
 
@@ -510,17 +573,20 @@ picobootlog.sh [options]
 
 | Option | Description | Default |
 |--------|-------------|---------|
+| `-p` | Read the UART of the Debug Probe. | Chosen automatically |
+| `-u` | Read the board's USB serial port. | Chosen automatically |
 | `-o <file>` | Log file to append to. The file and its directory are created when they do not exist. | `~/picoboot.log` |
-| `-t <seconds>` | Stop after this many seconds instead of at Ctrl-C. | Until Ctrl-C |
-| `-d <device>` | Serial device. | `/dev/ttyACM0` |
-| `-b <baud>` | Baud rate. | 115200 |
-| `-n` | Do not attach the probe to WSL automatically. | Attach |
+| `-t <seconds>` | Stop after this many seconds instead of at Ctrl-C. The time includes any time spent waiting for the board's USB serial port. | Until Ctrl-C |
+| `-d <device>` | Serial device. Without `-p` or `-u`, its USB id tells whether it is the probe or the board. | Found by USB id |
+| `-b <baud>` | Baud rate of the probe's UART. The board's USB serial port does not use it. | 115200 |
+| `-i <vid:pid>` | Also accept this USB id for the board's serial port, for a program with its own USB descriptors. Can be repeated. | `2e8a:0009`, `2e8a:000a` and `cafe:4002` are known |
+| `-n` | Do not attach the probe or the board to WSL automatically. | Attach |
 | `-h`, `--help` | Print the built-in help and exit. | |
 
 | Exit status | Meaning |
 |-------------|---------|
 | 0 | The capture ended with Ctrl-C or after the time given with `-t`. |
-| 1 | The serial device could not be found, opened or configured, or it closed during the capture. |
+| 1 | The port could not be found, opened or configured, or the probe's port closed during the capture. |
 | 2 | Invalid command line. |
 
 ### Record the boot messages of a new image
@@ -551,6 +617,71 @@ Capture ended after 63 s; the log is in /home/user/picoboot.log
 The header line goes to the terminal and to the log file. The other messages of
 the script go to the terminal only.
 
+### Read the board's USB serial port
+
+```sh
+picobootlog.sh -u                  # first terminal
+picoflash.sh build/app.elf         # second terminal
+```
+
+Programming resets the board, so its USB serial port disappears and returns once
+the new image runs. The capture follows it:
+
+```text
+Attaching the board's USB serial port (bus id 2-5) to WSL
+
+===== 2026-12-07 10:15:02 CET  /dev/ttyACM1  board USB =====
+Capturing until Ctrl-C, appending to /home/user/picoboot.log
+<output of the old image>
+----- 10:15:20  /dev/ttyACM1 closed -----
+Attaching the board's USB serial port (bus id 2-5) to WSL
+----- 10:16:07  /dev/ttyACM1 opened -----
+<output of the new image>
+^C
+Capture ended after 85 s; the log is in /home/user/picoboot.log
+```
+
+The lines that start with `-----` go to the log file as well. The device name can
+change when the port returns: after a reset, WSL keeps the old port listed for a
+few seconds although it can no longer be opened, and the new port may get the
+next number. The script recognizes the old port by its USB device number, which
+is new for every connection, and skips it. For the same reason, name the board's
+port with its `/dev/serial/by-id/` path when using `-d`, not with `/dev/ttyACM<n>`.
+
+A Pico SDK program discards what it writes to the USB serial port while no host
+has the port open. After a reset, the port has to appear on Windows, be attached
+to WSL and be opened before output arrives, and everything printed before that
+is lost. To keep the boot messages, let the program wait for the host before it
+prints. `stdio_init_all()` waits up to the time set by
+`PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS`:
+
+```cmake
+target_compile_definitions(app PRIVATE PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS=10000)
+```
+
+When no host opens the port, the program then continues after 10 seconds. A
+Frens emulator does the same when it is built with `-DFRENS_USB_CDC_WAIT_MS=3000`,
+which waits up to 3 seconds. Alternatively, enable the UART as well
+(`pico_enable_stdio_uart`) and read it through the probe with `-p`.
+
+Further points:
+
+- The script does not attach a board in BOOTSEL mode, which has another USB id.
+  It stays with Windows, so that UF2 files can still be copied to it.
+- In USB drive mode, a Frens emulator re-enumerates as `cafe:4003`, its console
+  plus the SD card. The script leaves that device to Windows as well, so that the
+  drive stays available there, and continues when drive mode ends. To capture the
+  console during drive mode too, add `-i cafe:4003`; the SD card is then attached
+  to WSL instead of Windows, and `cafe:4003` must be shared once as well.
+- The script sets the board's port to 115200 baud and ignores `-b`. A Pico SDK
+  program reboots into BOOTSEL mode when the host selects 1200 baud.
+- A program that uses TinyUSB directly, with its own USB descriptors, has another
+  USB id. Add it with `-i`, for example `picobootlog.sh -u -i 1234:5678`. The
+  option can be repeated.
+- With `-n`, the script does not attach the board. To keep the port attached
+  across resets without the script, run
+  `usbipd.exe attach --wsl --busid <busid> --auto-attach` in a separate terminal.
+
 ### Capture and program in one terminal
 
 With `-t`, the capture stops by itself and can run in the background:
@@ -565,8 +696,9 @@ The time starts when the capture starts, not when the board boots. It must cover
 the programming time (about 45 seconds for a 2 MB image) plus the time you want
 to watch the output. `wait` returns when the time has passed.
 
-This assumes that the probe is already attached to WSL. Otherwise both scripts
-try to attach it at the same time, and one of them can fail.
+When the capture reads the probe's UART, this assumes that the probe is already
+attached to WSL. Otherwise both scripts try to attach it at the same time, and
+one of them can fail.
 
 ### Keep a separate log per board
 
@@ -586,13 +718,13 @@ tac ~/picoboot.log | sed '/^===== /q' | tac
 
 ### Use another serial device or baud rate
 
-If other USB serial devices are attached to WSL, `/dev/ttyACM0` may belong to one
-of them, and the probe's port has another number. `ls -l /dev/serial/by-id/`
-shows which port belongs to the probe. Pass it with `-d`, and a baud rate other
-than 115200 with `-b`:
+The script finds the ports of the probe and the board by their USB ids, whatever
+`/dev/ttyACM<n>` number they receive. To read another device, pass it with `-d`.
+`ls -l /dev/serial/by-id/` shows which device belongs to which USB device. Pass
+a baud rate other than 115200 for the probe's UART with `-b`:
 
 ```sh
-picobootlog.sh -d /dev/ttyACM1 -b 921600
+picobootlog.sh -d /dev/ttyUSB0 -b 921600
 ```
 
 `picobootlog.sh` only reads. For an interactive terminal, in which input can also
@@ -628,8 +760,9 @@ the two can have the port open at a time.
   written. The rest of the flash, such as saved settings beyond the end of the
   image, is kept.
 - **Native Linux.** Both scripts also run unchanged on a Linux system with the
-  probe connected directly. The probe is then already visible, so the attach step
-  never runs.
+  probe, and the board's USB port, connected directly. The devices are then
+  already visible, so the attach step never runs. `picobootlog.sh` still follows
+  the board's USB serial port across resets.
 
 ## Troubleshooting
 
@@ -652,12 +785,20 @@ the two can have the port open at a time.
 
 | Message | Cause and remedy |
 |---------|------------------|
-| `/dev/ttyACM0 does not exist, and no Debug Probe (2e8a:000c) is connected to the Windows host` | usbipd-win does not list the probe. Check the USB cable and run `usbipd list` on Windows. |
+| `neither a board with a USB serial port (2e8a:0009, 2e8a:000a, cafe:4002) nor a Debug Probe (2e8a:000c) is connected to the Windows host; use -u to wait for the board's port` | usbipd-win lists neither device. Check the USB cables and run `usbipd list` on Windows. If the board is about to be programmed with a program that provides a USB serial port, start the capture with `-u`. |
+| `no Debug Probe (2e8a:000c) is connected to the Windows host` | `-p` was given, and usbipd-win does not list the probe. Check the USB cable and run `usbipd list` on Windows. |
 | `usbipd attach failed; share the probe once from an elevated Windows prompt with: usbipd bind --busid <busid>` | The probe has not been shared yet, or was moved to another USB port. Run the `usbipd bind` command shown, as administrator. |
-| `/dev/ttyACM0 does not exist; attach the probe from Windows with: usbipd attach --wsl --busid <busid>` | The probe is not attached, and the script did not attach it because `-n` was given or `usbipd.exe` is not on `PATH`. |
-| `the probe was attached, but /dev/ttyACM0 did not appear` | WSL did not create the device within 10 seconds, or the probe's port has another name. Check `ls -l /dev/serial/by-id/` and `dmesg`, and pass the right device with `-d`. |
+| `The board's USB serial port (bus id <busid>) is not shared. Share it once from an elevated Windows prompt with: usbipd bind --busid <busid>` | The board, or this USB id of it, has not been shared yet. Run the `usbipd bind` command shown, as administrator. The capture waits and starts once the port is shared. |
+| `usbipd attach failed; retrying: <reason>` | The board's port could not be attached to WSL. The script keeps trying. A common cause is a Windows program, such as a serial terminal, that has the board's COM port open. Close it. |
+| `Waiting for the board's USB serial port`, and nothing follows | The board does not run a program with a USB serial port, its USB port is not connected to the Windows host, or the program has its own USB id (use `-i`). With `-n`, the port must also be attached to WSL by hand. |
+| `neither the board's USB serial port nor a Debug Probe was found in WSL; attach one from Windows with: usbipd attach --wsl --busid <busid>, or use -u to wait for the board's port` | Neither device is attached, and the script did not attach one because `-n` was given or `usbipd.exe` is not on `PATH`. |
+| `no Debug Probe (2e8a:000c) found in WSL; attach it from Windows with: usbipd attach --wsl --busid <busid>` | As above, with `-p`. |
+| `<device> does not exist; attach the probe from Windows with: usbipd attach --wsl --busid <busid>` | As above, with `-d`. |
+| `the probe was attached, but its serial port did not appear` | WSL did not create the device within 10 seconds. Check `ls -l /dev/serial/by-id/` and `dmesg`. |
 | `no read access to /dev/ttyACM0; add the user to its group (dialout)` | Add your user to the group named and log in again ([Step 4](#step-4-give-your-user-access-to-the-probe)). |
 | `/dev/ttyACM0 is already open in process <pid>; close that program first` | Another program, such as minicom or an earlier capture still running in the background, reads the port. Close it, or end it with `kill <pid>`. |
 | `/dev/ttyACM0 closed during the capture (exit status <n>); the log so far is in <file>` | The probe was unplugged or detached from WSL during the capture. |
-| Nothing is shown after the header line | Check that the probe's RX is connected to the target's TX, and that the board was started or reset after the capture began. |
-| The output is unreadable | The board uses a different baud rate. Pass it with `-b`. |
+| Nothing is shown after the header line | Probe UART: check that the probe's RX is connected to the target's TX, and that the board was started or reset after the capture began. Board USB: output printed before the port was opened is lost (see [Read the board's USB serial port](#read-the-boards-usb-serial-port)). |
+| `<device> could not be opened; waiting for the board's USB serial port` | The port disappeared just as it was opened, usually because the board was reset at that moment. The script waits for the board's port to return. |
+| A `closed` line is not followed by an `opened` line | The board did not return with a USB serial port: it is in BOOTSEL mode, runs a program without one, or has stopped. |
+| The output is unreadable | The board uses a different baud rate on its UART. Pass it with `-b`. |
