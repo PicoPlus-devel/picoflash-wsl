@@ -84,7 +84,8 @@ It then programs the board in a single OpenOCD session:
 | 1 | `reset halt` | Reset the chip and halt the cores. |
 | 2 | Lower `clk_sys` | If the system clock runs from PLL_SYS above 150 MHz, raise its divider to bring it to 150 MHz or below. |
 | 3 | `flash write_image erase`, `verify_image` | Erase and write the flash, then compare a checksum computed on the chip with the image. |
-| 4 | `reset run` | Reset the chip and start the new image. |
+| 4 | Clear watchdog `SCRATCH4` | Write zero to it, as a power-on reset does. A debug reset keeps the register, so an application that had rebooted itself through the watchdog, such as a menu starting a game, would otherwise take the start of the new image for such a reboot (`watchdog_enable_caused_reboot()` in the Pico SDK). |
+| 5 | `reset run` | Reset the chip and start the new image. |
 
 The stock OpenOCD configurations save and restore the target RAM they use as a
 buffer. The script skips that, which saves time, because the chip is reset

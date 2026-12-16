@@ -87,7 +87,12 @@ Programming sequence:
                            it to 150 MHz or below. A 12 MHz crystal is assumed.
   3. write and verify      Erase and write the flash, then compare a checksum
                            computed on the chip with the image.
-  4. reset run             Reset the chip and start the new image.
+  4. clear SCRATCH4        Zero watchdog scratch register 4, as a power-on reset
+                           does. A debug reset keeps it, so an application that
+                           had rebooted itself through the watchdog (a menu
+                           starting a game) would take the new image's start
+                           for such a reboot (watchdog_enable_caused_reboot()).
+  5. reset run             Reset the chip and start the new image.
 
   Target RAM is used as a buffer without the backup and restore that the stock
   OpenOCD configurations perform, as the chip is reset afterwards anyway.
@@ -228,10 +233,11 @@ if [ -z "$CHIP" ]; then
 	echo "Detected $CHIP"
 fi
 
-# CLOCKS and PLL_SYS base addresses, and the bit position of CLK_SYS_DIV.INT
+# CLOCKS and PLL_SYS base addresses, the bit position of CLK_SYS_DIV.INT, and the
+# address of WATCHDOG SCRATCH4
 case $CHIP in
-	rp2040) CLOCKS=0x40008000 PLL_SYS=0x40028000 DIV_LSB=8 ;;
-	*) CLOCKS=0x40010000 PLL_SYS=0x40050000 DIV_LSB=16 ;;
+	rp2040) CLOCKS=0x40008000 PLL_SYS=0x40028000 DIV_LSB=8 WD_SCRATCH4=0x4005801c ;;
+	*) CLOCKS=0x40010000 PLL_SYS=0x40050000 DIV_LSB=16 WD_SCRATCH4=0x400d801c ;;
 esac
 
 # target/rp2350.cfg selects the SYSRESETREQ reset method for core 0 only. Core 1
@@ -252,6 +258,7 @@ out=$(ocd "$CHIP" "$CAP_CLK_SYS
 	cap_clk_sys $CLOCKS $PLL_SYS $DIV_LSB
 	echo [flash write_image erase {$IMAGE} $LOAD_ADDR]
 	echo [verify_image {$IMAGE} $LOAD_ADDR]
+	mww $WD_SCRATCH4 0
 	reset run
 	shutdown" | tee ${VERBOSE:+/dev/stderr}) || rc=$?
 if [ $rc -ne 0 ] || ! grep -q "^verified [0-9]* bytes" <<< "$out"; then
